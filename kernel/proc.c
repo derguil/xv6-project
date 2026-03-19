@@ -629,6 +629,17 @@ killed(struct proc *p)
   return k;
 }
 
+int
+kgetppid(void)
+{
+  struct proc *p = myproc();
+  if (p->parent) {
+    return p->parent->pid;
+  } else {
+    return -1;
+  }
+}
+
 // Copy to either a user address, or kernel address,
 // depending on usr_dst.
 // Returns 0 on success, -1 on error.
