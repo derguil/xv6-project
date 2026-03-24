@@ -107,3 +107,12 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+uint64
+sys_ps(void)
+{
+  int n;
+  argint(0, &n);
+
+  return printprocinfo(n);
+}

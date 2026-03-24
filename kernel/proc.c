@@ -688,3 +688,56 @@ procdump(void)
     printf("\n");
   }
 }
+
+int
+printprocinfo(int pid)
+{
+  static char *states[] = {
+  [UNUSED]    "unused",
+  [USED]      "used",
+  [SLEEPING]  "sleep",
+  [RUNNABLE]  "runble",
+  [RUNNING]   "run",
+  [ZOMBIE]    "zombie"
+  };
+  struct proc *p;
+  char *state;
+
+  if(pid == 0){
+    for(p = proc; p < &proc[NPROC]; p++){
+      if(p->state == UNUSED)
+        continue;
+      if(p->state >= 0 && p->state < NELEM(states) && states[p->state])
+        state = states[p->state];
+      else
+        state = "???";
+      printf("%d,%s,%s", p->pid, state, p->name);
+      printf("\n");
+    }
+    return 0;
+  }else{
+    int success = 0;
+    for(p = proc; p < &proc[NPROC]; p++){
+      if(p->pid == pid){
+        if(p->state == UNUSED)
+          break;
+        if(p->state >= 0 && p->state < NELEM(states) && states[p->state]){
+          state = states[p->state];
+          success = 1;
+          break;
+        }
+        else{
+          state = "???";
+          break;
+        }
+      }
+    }
+    if(success){
+      printf("%d,%s,%s", p->pid, state, p->name);
+      printf("\n");
+      return 0;
+    }else{
+      return 1;
+    }
+  }
+}
