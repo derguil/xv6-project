@@ -494,6 +494,7 @@ void
 yield(void)
 {
   struct proc *p = myproc();
+  printf("ticks: %d, pid: %d, name: %s\n", (int)ticks, p->pid, p->name);
   acquire(&p->lock);
   p->state = RUNNABLE;
   sched();
