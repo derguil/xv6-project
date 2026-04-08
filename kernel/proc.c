@@ -446,6 +446,7 @@ scheduler(void)
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
+        // printf("ticks: %d, pid: %d, name: %s\n", ticks, p->pid, p->name);
         swtch(&c->context, &p->context);
 
         // Process is done running for now.
@@ -494,7 +495,6 @@ void
 yield(void)
 {
   struct proc *p = myproc();
-  printf("ticks: %d, pid: %d, name: %s\n", (int)ticks, p->pid, p->name);
   acquire(&p->lock);
   p->state = RUNNABLE;
   sched();
