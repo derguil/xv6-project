@@ -5,6 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "queue.h"
 
 struct cpu cpus[NCPU];
 
@@ -17,6 +18,8 @@ struct spinlock pid_lock;
 
 extern void forkret(void);
 static void freeproc(struct proc *p);
+
+struct queue runnable_pq;
 
 extern char trampoline[]; // trampoline.S
 
@@ -49,6 +52,7 @@ procinit(void)
 {
   struct proc *p;
 
+  queue_init(&runnable_pq);
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
   for(p = proc; p < &proc[NPROC]; p++) {
@@ -227,6 +231,7 @@ userinit(void)
   p->cwd = namei("/");
 
   p->state = RUNNABLE;
+  queue_push(&runnable_pq, (void *) p);
 
   release(&p->lock);
 }
@@ -300,6 +305,7 @@ kfork(void)
 
   acquire(&np->lock);
   np->state = RUNNABLE;
+  queue_push(&runnable_pq, (void *) p);
   release(&np->lock);
 
   return pid;
@@ -438,6 +444,10 @@ scheduler(void)
     intr_off();
 
     int found = 0;
+    while (queue_size(&runnable_pq) > 0) {
+      p = (struct proc *) queue_pop(&runnable_pq);
+      if (p == 0) break;
+    }
     for(p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
       if(p->state == RUNNABLE) {
@@ -580,6 +590,7 @@ wakeup(void *chan)
       acquire(&p->lock);
       if(p->state == SLEEPING && p->chan == chan) {
         p->state = RUNNABLE;
+        queue_push(&runnable_pq, (void *) p);
       }
       release(&p->lock);
     }
@@ -601,6 +612,7 @@ kkill(int pid)
       if(p->state == SLEEPING){
         // Wake process from sleep().
         p->state = RUNNABLE;
+        queue_push(&runnable_pq, (void *) p);
       }
       release(&p->lock);
       return 0;
