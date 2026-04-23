@@ -5,6 +5,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "rbtree.h"
 
 struct cpu cpus[NCPU];
 
@@ -17,6 +18,33 @@ struct spinlock pid_lock;
 
 extern void forkret(void);
 static void freeproc(struct proc *p);
+
+struct rb_tree rb_tree;
+
+static uint64
+wakeup_vruntime(void)
+{
+  struct rb_node *min = rb_first(rb_tree.root);
+  if(min != 0)
+    return min->key;
+
+  uint64 min_running = (uint64)-1;
+  int running_proc = 0;
+  struct proc *p;
+
+  for(p = proc; p < &proc[NPROC]; p++) {
+    if(p->state == RUNNING) {
+      if(!running_proc || p->v_runtime < min_running) {
+        min_running = p->v_runtime;
+        running_proc = 1;
+      }
+    }
+  }
+  if(running_proc)
+    return min_running;
+
+  return 0;
+}
 
 extern char trampoline[]; // trampoline.S
 
@@ -48,7 +76,8 @@ void
 procinit(void)
 {
   struct proc *p;
-
+  
+  rb_tree.root = 0;
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
   for(p = proc; p < &proc[NPROC]; p++) {
@@ -124,6 +153,14 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
+  p->nice = 0;
+  p->v_runtime = 0;
+  p->rb_node.key = 0;
+  p->rb_node.data = 0;
+  p->rb_node.parent = 0;
+  p->rb_node.left = 0;
+  p->rb_node.right = 0;
+  p->rb_node.color = BLACK;
 
   // Allocate a trapframe page.
   if((p->trapframe = (struct trapframe *)kalloc()) == 0){
@@ -168,6 +205,8 @@ freeproc(struct proc *p)
   p->chan = 0;
   p->killed = 0;
   p->xstate = 0;
+  p->nice = 0;
+  p->v_runtime = 0;
   p->state = UNUSED;
 }
 
@@ -227,6 +266,9 @@ userinit(void)
   p->cwd = namei("/");
 
   p->state = RUNNABLE;
+  p->rb_node.key = p->v_runtime;
+  p->rb_node.data = p;
+  rb_insert(&rb_tree, &p->rb_node);
 
   release(&p->lock);
 }
@@ -300,6 +342,13 @@ kfork(void)
 
   acquire(&np->lock);
   np->state = RUNNABLE;
+
+  np->nice = p->nice;
+  np->v_runtime = p->v_runtime;
+  
+  np->rb_node.key = p->v_runtime;
+  np->rb_node.data = np;
+  rb_insert(&rb_tree, &np->rb_node);
   release(&np->lock);
 
   return pid;
@@ -414,6 +463,16 @@ kwait(uint64 addr)
   }
 }
 
+void
+kset_nice(int nice)
+{
+  struct proc *p = myproc();
+
+  acquire(&p->lock);
+  p->nice = nice;
+  release(&p->lock);
+}
+
 // Per-CPU process scheduler.
 // Each CPU calls scheduler() after setting itself up.
 // Scheduler never returns.  It loops, doing:
@@ -437,13 +496,12 @@ scheduler(void)
     intr_on();
     intr_off();
 
-    int found = 0;
-    for(p = proc; p < &proc[NPROC]; p++) {
+    struct rb_node *node = rb_first(rb_tree.root);
+    if(node != 0) {
+      p = node->data;
       acquire(&p->lock);
       if(p->state == RUNNABLE) {
-        // Switch to chosen process.  It is the process's job
-        // to release its lock and then reacquire it
-        // before jumping back to us.
+        rb_delete(&rb_tree, &p->rb_node);
         p->state = RUNNING;
         c->proc = p;
         swtch(&c->context, &p->context);
@@ -451,12 +509,9 @@ scheduler(void)
         // Process is done running for now.
         // It should have changed its p->state before coming back.
         c->proc = 0;
-        found = 1;
       }
       release(&p->lock);
-    }
-    if(found == 0) {
-      // nothing to run; stop running on this core until an interrupt.
+    } else {
       asm volatile("wfi");
     }
   }
@@ -496,6 +551,10 @@ yield(void)
   struct proc *p = myproc();
   acquire(&p->lock);
   p->state = RUNNABLE;
+  p->rb_node.key = p->v_runtime;
+  p->rb_node.data = p;
+  rb_insert(&rb_tree, &p->rb_node);
+  
   sched();
   release(&p->lock);
 }
@@ -580,6 +639,10 @@ wakeup(void *chan)
       acquire(&p->lock);
       if(p->state == SLEEPING && p->chan == chan) {
         p->state = RUNNABLE;
+        p->v_runtime = wakeup_vruntime();
+        p->rb_node.key = p->v_runtime;
+        p->rb_node.data = p;
+        rb_insert(&rb_tree, &p->rb_node);
       }
       release(&p->lock);
     }
@@ -601,6 +664,10 @@ kkill(int pid)
       if(p->state == SLEEPING){
         // Wake process from sleep().
         p->state = RUNNABLE;
+        p->v_runtime = wakeup_vruntime();
+        p->rb_node.key = p->v_runtime;
+        p->rb_node.data = p;
+        rb_insert(&rb_tree, &p->rb_node);
       }
       release(&p->lock);
       return 0;

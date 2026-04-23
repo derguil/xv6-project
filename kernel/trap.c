@@ -80,9 +80,11 @@ usertrap(void)
   if(killed(p))
     kexit(-1);
 
-  // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2)
+  // Account for this tick before a timer interrupt forces rescheduling.
+  if(which_dev == 2) {
+    p->v_runtime += (1 << p->nice);
     yield();
+  }
 
   prepare_return();
 
@@ -135,6 +137,8 @@ prepare_return(void)
 void
 kerneltrap()
 {
+  struct proc *p = myproc();
+
   int which_dev = 0;
   uint64 sepc = r_sepc();
   uint64 sstatus = r_sstatus();
@@ -151,9 +155,11 @@ kerneltrap()
     panic("kerneltrap");
   }
 
-  // give up the CPU if this is a timer interrupt.
-  if(which_dev == 2 && myproc() != 0)
+  // Account for this tick before a timer interrupt forces rescheduling.
+  if(which_dev == 2 && myproc() != 0) {
+    p->v_runtime += (1 << p->nice);
     yield();
+  }
 
   // the yield() may have caused some traps to occur,
   // so restore trap registers for use by kernelvec.S's sepc instruction.

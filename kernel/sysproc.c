@@ -107,3 +107,18 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+uint64
+sys_set_nice(void)
+{
+  int nice;
+
+  argint(0, &nice);
+
+  if(nice < -3 || 2 < nice){
+    return 1;
+  }
+
+  kset_nice(nice);
+  return 0;
+}
