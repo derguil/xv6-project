@@ -82,7 +82,7 @@ usertrap(void)
 
   // Account for this tick before a timer interrupt forces rescheduling.
   if(which_dev == 2) {
-    p->v_runtime += (1 << p->nice);
+    p->v_runtime += (1 << (p->nice+3));
     yield();
   }
 
@@ -157,7 +157,7 @@ kerneltrap()
 
   // Account for this tick before a timer interrupt forces rescheduling.
   if(which_dev == 2 && myproc() != 0) {
-    p->v_runtime += (1 << p->nice);
+    p->v_runtime += (1 << (p->nice+3));
     yield();
   }
 
