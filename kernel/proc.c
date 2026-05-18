@@ -116,28 +116,74 @@ mm_alloc(void)
 }
 
 void
-mm_get(struct mm_struct *mm)
+mm_get(struct mm_struct *mm) //mm_unit을 참조할거야! ref_count++
 {
-  (void)mm;
+  acquire(&mm->lock);
+  mm->refcount += 1;
+  release(&mm->lock);
 }
 
 void
-mm_put(struct mm_struct *mm)
+mm_put(struct mm_struct *mm) //mm_unit을 다씀! 안쓸거야 ref_count--
 {
-  (void)mm;
+  int mm_free = 0;
+  pagetable_t pagetable = 0;
+  uint64 sz = 0;
+
+  if (mm == 0)
+    return;
+
+  acquire(&mm->lock);
+  if (mm->refcount < 1)
+    panic("mm_put");
+
+  mm->refcount -= 1;
+
+  if (mm->refcount == 0) {
+    mm_free = 1;
+    pagetable = mm->pagetable;
+    sz = mm->sz;
+  }
+  release(&mm->lock);
+
+  if (mm_free) {
+    if (pagetable)
+      proc_freepagetable(pagetable, sz);
+    kfree((void *)mm);
+  }
+
+  // if (mm == 0)
+  //   return;
+
+  // acquire(&mm->lock);
+  // if (mm->refcount < 1)
+  //   panic("mm_put");
+
+  // mm->refcount -= 1;
+
+  // if (mm->refcount == 0) {
+  //   proc_freepagetable(mm->pagetable, mm->sz);
+  //   kfree((void *)mm);
+  // }
+  // release(&mm->lock);
 }
 
 uint64
-find_free_tf_va(pagetable_t pagetable)
+find_free_tf_va(pagetable_t pagetable) //쭉 탐색 하면서 할당 안된거 return!, 8개 다 차있으면 0 return
 {
-  (void)pagetable;
+  for(int level = 1; level < NTHREAD; level++) {
+    uint64 va = TRAPFRAME - level * PGSIZE;
+    pte_t *pte = walk(pagetable, va, 0); //page table 실제 address
+    if(pte == 0 || (*pte & PTE_V) == 0)
+      return va;
+  }
   return 0;
 }
 
 // Look in the process table for an UNUSED proc.
 // If found, initialize state required to run in the kernel,
 // and return with p->lock held.
-// If there are no free procs, or a memory allocation fails, return 0.
+// If there are no free procs, or a memory allocation fails, return 0.  
 static struct proc*
 allocproc(void)
 {
@@ -185,6 +231,12 @@ found:
 static void
 freeproc(struct proc *p)
 {
+  if (p->mm && p->mm->pagetable && p->tf_va) {
+    acquire(&p->mm->lock);
+    uvmunmap(p->mm->pagetable, p->tf_va, 1, 0);
+    release(&p->mm->lock);
+  }
+
   if (p->trapframe) {
     kfree((void *)p->trapframe);
     p->trapframe = 0;
@@ -307,6 +359,7 @@ int
 kclone(uint64 fn, uint64 arg, uint64 stack, int n_pages, int flags)
 {
   int i, pid;
+  uint64 tf_va;
   struct proc *np;
   struct proc *p = myproc();
 
@@ -315,9 +368,33 @@ kclone(uint64 fn, uint64 arg, uint64 stack, int n_pages, int flags)
 
   if (flags & CLONE_VM) {
     // === thread path ===
-    freeproc(np);
-    release(&np->lock);
-    return -1;
+    // if (fn == 0 || stack == 0 || n_pages < 1)
+    if (stack == 0 || n_pages < 1)
+      goto fail;
+
+    mm_get(p->mm);
+    np->mm = p->mm;
+    np->group_leader = p->group_leader;
+    np->tgid = p->pid;
+    np->ustack = (void *)stack;
+
+    acquire(&np->mm->lock);
+    tf_va = find_free_tf_va(np->mm->pagetable);
+    if (tf_va == 0) { //빈칸 없음
+      release(&np->mm->lock);
+      goto fail;
+    }
+    if (mappages(np->mm->pagetable, tf_va, PGSIZE, (uint64)np->trapframe, PTE_R | PTE_W) < 0) { //va->pa mapping
+      release(&np->mm->lock);
+      goto fail;
+    }
+    np->tf_va = tf_va;
+    release(&np->mm->lock);
+
+    *(np->trapframe) = *(p->trapframe);
+    np->trapframe->epc = fn;
+    np->trapframe->sp = stack;
+    np->trapframe->a0 = arg;
   } else {
     // === fork path ===
     if ((np->mm = mm_alloc()) == 0)
@@ -364,10 +441,55 @@ fail:
 }
 
 int
-kjoin(uint64 stack_addr)
+kjoin(uint64 stack_addr)//p의 thread들중 zombie나올떄까지 sleep, 나오면 wakeup 
 {
-  (void)stack_addr;
-  return -1;
+  struct proc *pp;
+  int havekids, tid;
+  struct proc *p = myproc();
+
+  void *ustack = 0;
+
+  acquire(&wait_lock);
+
+  for (;;) {
+    // Scan through table looking for exited children.
+    havekids = 0;
+    for (pp = proc; pp < &proc[NPROC]; pp++) {
+      if (pp->group_leader != p)
+        continue;
+
+      // make sure the child isn't still in exit() or swtch().
+      acquire(&pp->lock);
+
+      havekids = 1;
+      if (pp->state == ZOMBIE) {
+        // Found one.
+        tid = pp->pid;
+        ustack = pp->ustack;
+        if (stack_addr != 0) {
+          if (copyout(p->mm->pagetable, stack_addr, (char *)&ustack, sizeof(ustack)) < 0) {
+            release(&pp->lock);
+            release(&wait_lock);
+            return -1;
+          }
+        }
+        freeproc(pp);
+        release(&pp->lock);
+        release(&wait_lock);
+        return tid;
+      }
+      release(&pp->lock);
+    }
+
+    // No point waiting if we don't have any children.
+    if (!havekids || killed(p)) {
+      release(&wait_lock);
+      return -1;
+    }
+
+    // Wait for a child to exit.
+    sleep(p, &wait_lock);  //DOC: wait-sleep
+  }
 }
 
 // Pass p's abandoned children to init.
@@ -389,14 +511,30 @@ reparent(struct proc *p)
 // An exited task remains in the zombie state until its parent calls
 // wait() (for processes) or join() (for threads).
 void
-kexit(int status)
+kexit(int status)//leader가 호출 시 모든 같은 p 내의 threads 싹다 종료, thread가 호출하면 걍 걔만
 {
+  struct proc *pp;
   struct proc *p = myproc();
 
   if(p == initproc)
     panic("init exiting");
 
-  // Close all open files.
+  if(p->group_leader == p) {
+    for (pp = proc; pp < &proc[NPROC]; pp++) {
+      if (pp == p)//이건 밑에서 
+        continue;
+
+      acquire(&pp->lock);
+      if (pp->state != UNUSED && pp->group_leader == p) {
+        pp->killed = 1;
+        if (pp->state == SLEEPING)//없으면 iatx
+          pp->state = RUNNABLE;
+      }
+      release(&pp->lock);
+    }
+  }
+
+  // Close all open files for this exiting task.
   for(int fd = 0; fd < NOFILE; fd++){
     if(p->ofile[fd]){
       struct file *f = p->ofile[fd];
@@ -438,7 +576,7 @@ kexit(int status)
 //
 // A sibling thread is NOT a child here — for that, see kjoin().
 int
-kwait(uint64 addr)
+kwait(uint64 addr)//p(group leader인 thread)가 종료될떄 wakeup 
 {
   struct proc *pp;
   int havekids, pid;
@@ -450,7 +588,7 @@ kwait(uint64 addr)
     // Scan through table looking for exited children.
     havekids = 0;
     for(pp = proc; pp < &proc[NPROC]; pp++){
-      if (pp->parent != p)
+      if (pp->group_leader != pp)
         continue;
 
       // make sure the child isn't still in exit() or swtch().
@@ -668,7 +806,7 @@ kkill(int pid)
 
   for(p = proc; p < &proc[NPROC]; p++){
     acquire(&p->lock);
-    if(p->pid == pid){
+    if (p->group_leader->pid == pid) {
       p->killed = 1;
       if(p->state == SLEEPING){
         // Wake process from sleep().

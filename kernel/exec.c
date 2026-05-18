@@ -22,9 +22,9 @@ int flags2perm(int flags)
 
 //
 // the implementation of the exec() system call
-//
-int
-kexec(char *path, char **argv)
+// 
+extern struct proc proc[NPROC];
+int kexec(char *path, char **argv)
 {
   char *s, *last;
   int i, off;
@@ -35,6 +35,19 @@ kexec(char *path, char **argv)
   pagetable_t pagetable = 0, oldpagetable;
   struct proc *p = myproc();
 
+  if (p->group_leader != p)
+    return -1;
+  
+  struct proc *pp;
+  for (pp = proc; pp < &proc[NPROC]; pp++) {
+    if (pp == p) continue;//나는 x
+    if (pp->group_leader == p) {//종속 thread들 전부 drain
+      acquire(&pp->lock);
+      pp->killed = 1;
+      release(&pp->lock);
+    }
+  }
+  
   begin_op();
 
   // Open the executable file.
