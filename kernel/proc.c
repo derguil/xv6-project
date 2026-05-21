@@ -588,7 +588,7 @@ kwait(uint64 addr)//p(group leader인 thread)가 종료될떄 wakeup
     // Scan through table looking for exited children.
     havekids = 0;
     for(pp = proc; pp < &proc[NPROC]; pp++){
-      if (pp->group_leader != pp)
+      if (pp->parent != p || pp->group_leader != pp)
         continue;
 
       // make sure the child isn't still in exit() or swtch().
