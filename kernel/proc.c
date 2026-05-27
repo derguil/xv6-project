@@ -393,7 +393,7 @@ kclone(uint64 fn, uint64 arg, uint64 stack, int n_pages, int flags)
 
     *(np->trapframe) = *(p->trapframe);
     np->trapframe->epc = fn;
-    np->trapframe->sp = stack;
+    np->trapframe->sp = stack + n_pages * PGSIZE;
     np->trapframe->a0 = arg;
   } else {
     // === fork path ===
