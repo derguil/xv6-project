@@ -5,6 +5,10 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "defs.h"
+#include "fs.h"
+#include "sleeplock.h"
+#include "file.h"
+#include "fcntl.h"
 
 struct cpu cpus[NCPU];
 
@@ -294,6 +298,13 @@ kfork(void)
       np->ofile[i] = filedup(p->ofile[i]);
   np->cwd = idup(p->cwd);
 
+  for(i = 0; i < NVMA; i++){
+    if(p->vmas[i].used){
+      np->vmas[i] = p->vmas[i];
+      filedup(np->vmas[i].f);
+    }
+  }
+
   safestrcpy(np->name, p->name, sizeof(p->name));
 
   pid = np->pid;
@@ -344,6 +355,27 @@ kexit(int status)
       fileclose(f);
       p->ofile[fd] = 0;
     }
+  }
+
+  for(int i = 0; i < NVMA; i++){
+    if(!p->vmas[i].used)
+      continue;
+    struct vma *v = &p->vmas[i];
+    for(uint64 va = v->addr; va < v->addr + v->length; va += PGSIZE){
+      pte_t *pte = walk(p->pagetable, va, 0);
+      if(!pte || !(*pte & PTE_V)) continue;
+      if(v->flags & MAP_SHARED){
+        uint64 pa = PTE2PA(*pte);
+        begin_op();
+        ilock(v->f->ip);
+        writei(v->f->ip, 0, pa, v->offset + (va - v->addr), PGSIZE);
+        iunlock(v->f->ip);
+        end_op();
+      }
+      uvmunmap(p->pagetable, va, 1, 1);
+    }
+    fileclose(v->f);
+    v->used = 0;
   }
 
   begin_op();
